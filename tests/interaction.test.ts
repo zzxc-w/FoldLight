@@ -1,39 +1,34 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {lightDirection,lightAngles,dragLightDirection,screenTranslation,dragModelRotation,dragUniformScale} from '../src/interaction.ts';
-test('camera-relative light drags are continuous, normalized, and follow the screen',()=>{
-  for(const yaw of [0,Math.PI/2,Math.PI])for(const pitch of [0,.3])for(const azimuth of [-135,-45,45,135]){
-    const camera=new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
-    // Keep the world light fixed when the camera moves, including back lights.
-    const start=lightDirection(azimuth,38);
-    assert.ok(dragLightDirection(start,camera,0,0,160).distanceTo(start)<1e-10,'No jump on initial grab');
-    const localStart=start.clone().applyQuaternion(camera.clone().invert());
-    const right=dragLightDirection(start,camera,20,0,160).applyQuaternion(camera.clone().invert());
-    const up=dragLightDirection(start,camera,0,-20,160).applyQuaternion(camera.clone().invert());
-    assert.ok(right.x>localStart.x,'Right follows camera-right, including back view');assert.ok(up.y>localStart.y,'Up follows camera-up');
-    const tiny=dragLightDirection(start,camera,.01,0,160);assert.ok(tiny.distanceTo(start)<.001);
-    assert.ok(Math.abs(tiny.length()-1)<1e-10);
+import {lightDirection,lightAngles,pointerLightDirection,screenTranslation,dragModelRotation,dragUniformScale} from '../src/interaction.ts';
+test('the light stays under the pointer on the light sphere, on its starting hemisphere',()=>{
+  const center=new THREE.Vector3(.4,-.2,.1),radius=2;
+  for(const origin of [new THREE.Vector3(0,1,9),new THREE.Vector3(-7,3,-5)]){
+    for(const front of [true,false])for(const target of [new THREE.Vector3(1,.5,0),new THREE.Vector3(-.3,1.2,.4)]){
+      const ray=new THREE.Ray(origin,target.clone().add(center).sub(origin).normalize());
+      const d=pointerLightDirection(ray,center,radius,front);
+      assert.ok(Math.abs(d.length()-1)<1e-9);
+      const p=center.clone().addScaledVector(d,radius);
+      // The sphere point lies on the pointer ray: no offset between finger and handle.
+      assert.ok(ray.distanceToPoint(p)<1e-6,'handle stays under the pointer');
+      const towardCamera=origin.clone().sub(center).dot(d)>0;assert.equal(towardCamera,front);
+    }
   }
 });
-test('light drags retain their starting hemisphere and stop at the camera rim',()=>{
-  const camera=new THREE.Quaternion().setFromEuler(new THREE.Euler(.3,1.2,0));
-  for(const sign of [-1,1]){
-    const localStart=new THREE.Vector3(.2,.3,sign*Math.sqrt(.87));
-    const start=localStart.clone().applyQuaternion(camera);
-    const inside=dragLightDirection(start,camera,10,0,160).applyQuaternion(camera.clone().invert());
-    assert.equal(Math.sign(inside.z),sign);
-    const edge=dragLightDirection(start,camera,5000,0,160).applyQuaternion(camera.clone().invert());
-    assert.ok(edge.x>inside.x);assert.ok(Math.abs(edge.z)<1e-6);assert.ok(Math.abs(edge.length()-1)<1e-10);
-    const further=dragLightDirection(start,camera,10000,0,160).applyQuaternion(camera.clone().invert());
-    assert.ok(further.x>=edge.x,'Continuing beyond the rim cannot reverse horizontal motion');
-  }
+test('outside the light sphere the direction rests on the rim, toward the pointer',()=>{
+  const center=new THREE.Vector3(),origin=new THREE.Vector3(0,0,10);
+  const ray=new THREE.Ray(origin,new THREE.Vector3(5,0,0).sub(origin).normalize());
+  const d=pointerLightDirection(ray,center,1,true);
+  assert.ok(d.x>.99&&Math.abs(d.z)<1e-9,'rim point lies in the view plane, toward the pointer');
+  const further=pointerLightDirection(new THREE.Ray(origin,new THREE.Vector3(50,1,0).sub(origin).normalize()),center,1,true);
+  assert.ok(Math.abs(further.length()-1)<1e-9&&further.x>.9);
 });
 test('light angle conversion wraps safely and respects the allowed hemisphere',()=>{
   for(const az of [-180,-100,0,90,179])for(const el of [5,38,85]){
     const result=lightAngles(lightDirection(az,el));assert.ok(Math.abs(result.azimuth-az)<1e-8);assert.ok(Math.abs(result.elevation-el)<1e-8);
   }
-  for(const delta of [-5000,-1,0,3000]){const angles=lightAngles(dragLightDirection(lightDirection(-45,38),new THREE.Quaternion(),delta,delta,120));assert.ok(angles.azimuth>=-180&&angles.azimuth<180);assert.ok(angles.elevation>=5&&angles.elevation<=85);}
+  for(const delta of [-5000,-1,0,3000]){const angles=lightAngles(pointerLightDirection(new THREE.Ray(new THREE.Vector3(0,0,10),new THREE.Vector3(delta/1000,delta/2000,-10).normalize()),new THREE.Vector3(),2,true));assert.ok(angles.azimuth>=-180&&angles.azimuth<180);assert.ok(angles.elevation>=5&&angles.elevation<=85);}
 });
 test('model screen-plane movement and rotation preserve camera-independent 3D math',()=>{
   const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(.3,1.2,0));

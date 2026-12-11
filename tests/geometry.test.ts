@@ -1,144 +1,87 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as THREE from 'three';
-import { createFabric, createModel, surfacePoint, defaultFold, foldTypes, modelTypes, type FoldSettings } from '../src/geometry.ts';
+import { decodeFlm, normalizeMesh, FabricSurface, smoothPositions, modelFile, fabricModels, fabricVariants, modelTypes, clampVariant, primitiveGeometry, solidGeometry, type MeshData } from '../src/geometry.ts';
 
-test('all five folds are deterministic, finite 3D meshes with distinct silhouettes and normals', () => {
-  const signatures = new Set<string>();
-  for (const type of foldTypes) {
-    const a = createFabric(type, defaultFold, true), b = createFabric(type, defaultFold, true);
-    assert.deepEqual(a.getAttribute('position').array, b.getAttribute('position').array);
-    const p = a.getAttribute('position'), n = a.getAttribute('normal');
-    assert.ok([...p.array].every(Number.isFinite));
-    assert.ok([...n.array].every(Number.isFinite));
-    a.computeBoundingBox(); const box=a.boundingBox!;
-    assert.ok(box.max.z-box.min.z>0.15, `${type} has real depth`);
-    assert.ok(box.max.x-box.min.x>1, `${type} has useful width`);
-    assert.ok(Math.abs(box.min.y+1.6)<1e-5, `${type} stays above ground`);
-    const directions = new Set<string>();
-    for(let i=0;i<n.count;i+=17){
-      assert.ok(Math.abs(Math.hypot(n.getX(i),n.getY(i),n.getZ(i))-1)<0.01);
-      directions.add([n.getX(i),n.getY(i),n.getZ(i)].map(v=>v.toFixed(1)).join(','));
-    }
-    assert.ok(directions.size>15, `${type} changes surface direction meaningfully`);
-    signatures.add(Array.from(p.array).filter((_,i)=>i%157===0).map(v=>v.toFixed(4)).join(','));
-    a.dispose(); b.dispose();
-  }
-  assert.equal(signatures.size,5);
+const modelDir = new URL('../public/models/', import.meta.url);
+const load = (name: string) => { const b = readFileSync(new URL(name, modelDir)); return decodeFlm(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
+
+// A small encoder mirroring tools/blender/flm.py, for format tests.
+function encode(positions: number[], index: number[]) {
+  const n = positions.length / 3, min = [0, 1, 2].map(a => Math.min(...positions.filter((_, i) => i % 3 === a))), max = [0, 1, 2].map(a => Math.max(...positions.filter((_, i) => i % 3 === a)));
+  const posBytes = Math.ceil(n * 6 / 4) * 4, buffer = new ArrayBuffer(40 + posBytes + index.length * 2), view = new DataView(buffer);
+  [70, 76, 77, 49].forEach((c, i) => view.setUint8(i, c)); view.setUint32(4, n, true); view.setUint32(8, index.length, true); view.setUint32(12, 0, true);
+  [...min, ...max].forEach((v, i) => view.setFloat32(16 + i * 4, v, true));
+  positions.forEach((v, i) => view.setUint16(40 + i * 2, Math.round((v - min[i % 3]) / Math.max(1e-9, max[i % 3] - min[i % 3]) * 65535), true));
+  index.forEach((v, i) => view.setUint16(40 + posBytes + i * 2, v, true));
+  return buffer;
+}
+const quad = (): MeshData => decodeFlm(encode([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], [0, 1, 2, 0, 2, 3]));
+
+test('FLM decoding restores quantized positions and rejects malformed files', () => {
+  const m = quad();
+  assert.deepEqual(Array.from(m.positions).map(v => Math.round(v * 1000) / 1000), [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]);
+  assert.deepEqual(Array.from(m.index), [0, 1, 2, 0, 2, 3]);
+  assert.throws(() => decodeFlm(new TextEncoder().encode('<!doctype html><html></html>' + ' '.repeat(40)).buffer), /missing or damaged/);
+  const bad = encode([0, 0, 0, 1, 0, 0, 1, 1, 0], [0, 1, 7]);
+  assert.throws(() => decodeFlm(bad), /index/);
+  assert.throws(() => decodeFlm(encode([0, 0, 0, 1, 0, 0, 1, 1, 0], [0, 1, 2]).slice(0, 50)), /Truncated/);
 });
 
-test('fabric is a joined shell: every indexed edge is shared by two faces', () => {
-  for(const type of foldTypes){
-    const g=createFabric(type,defaultFold,true), idx=g.index!.array, edges=new Map<string,number>();
-    for(let i=0;i<idx.length;i+=3) for(const [a,b] of [[idx[i],idx[i+1]],[idx[i+1],idx[i+2]],[idx[i+2],idx[i]]]){
-      const key=a<b?`${a},${b}`:`${b},${a}`; edges.set(key,(edges.get(key)||0)+1);
-    }
-    assert.ok([...edges.values()].every(v=>v===2), `${type} has no open indexed edges`);
-    g.dispose();
-  }
+test('normalized references are grounded, centred, and drawing-sized', () => {
+  const m = normalizeMesh(quad());
+  const g = solidGeometry(m); const box = g.boundingBox!;
+  assert.ok(Math.abs(box.min.y + 1.6) < 1e-6); assert.ok(Math.abs(box.max.y - box.min.y - 3.1) < 1e-4);
+  assert.ok(Math.abs(box.min.x + box.max.x) < 1e-6);
 });
 
-test('every applicable fold parameter changes geometry for every fabric preset', () => {
-  const changes: Record<keyof FoldSettings,number>={count:11,depth:0.6,spacing:1.6,tension:0.9,gravity:0.1,sharpness:0.9,thickness:0.12};
-  for(const type of [...foldTypes,'sleeve','skirt'] as const){
-    const original=createFabric(type,defaultFold,true);
-    for(const [key,value] of Object.entries(changes)){
-      const changed=createFabric(type,{...defaultFold,[key]:value},true);
-      const a=original.getAttribute('position').array,b=changed.getAttribute('position').array;
-      let difference=0;for(let i=0;i<a.length;i++) difference+=Math.abs(a[i]-b[i]);
-      assert.ok(difference>0.1,`${type}: ${key} visibly changes geometry`); changed.dispose();
-    }
-    original.dispose();
-  }
-});
-
-test('extreme allowed controls and supplementary models remain valid',()=>{
-  for(const type of modelTypes){
-    for(const settings of [defaultFold,{count:14,depth:0.65,spacing:0.65,tension:0,gravity:1,sharpness:1,thickness:0.15}]){
-      for(const g of createModel(type,settings,true)){
-        assert.ok([...g.getAttribute('position').array,...g.getAttribute('normal').array].every(Number.isFinite));
-        assert.ok(g.index!.count>0); g.dispose();
-      }
+test('every library model ships, decodes, and has valid finite geometry', () => {
+  const shipped = new Set(readdirSync(modelDir));
+  for (const model of modelTypes) {
+    const variants = model in fabricVariants ? fabricVariants[model as keyof typeof fabricVariants].map((_, i) => i) : [0];
+    for (const v of variants) {
+      const file = modelFile(model, v);
+      if (!file) continue;
+      const name = file.replace('models/', '');
+      assert.ok(shipped.has(name), `${name} is built`);
+      const m = load(name);
+      assert.ok(m.index.length >= 3 && m.index.length % 3 === 0);
+      assert.ok(m.positions.every(Number.isFinite));
+      const box = new THREE.Box3().setFromBufferAttribute(new THREE.BufferAttribute(normalizeMesh(m).positions, 3));
+      assert.ok(box.getSize(new THREE.Vector3()).z > 0.15, `${name} has depth`);
     }
   }
 });
 
-test('every model draw has complete vertex attributes and in-bounds indices at both quality levels',()=>{
-  const extreme:FoldSettings={count:14,depth:.65,spacing:.65,tension:0,gravity:1,sharpness:1,thickness:.15};
-  for(const reduced of [false,true])for(const settings of [defaultFold,extreme])for(const type of modelTypes){
-    const geometries=createModel(type,settings,reduced);
-    try{
-      for(const [part,geometry] of geometries.entries()){
-        const label=`${type} part ${part}, ${reduced?'reduced':'full'} quality, ${settings===defaultFold?'default':'extreme'} settings`;
-        const position=geometry.getAttribute('position'),normal=geometry.getAttribute('normal');
-        assert.ok(position&&normal,`${label}: lit rendering needs positions and normals`);
-        assert.equal(position.itemSize,3,`${label}: position size`);
-        assert.equal(normal.itemSize,3,`${label}: normal size`);
-        const attributes=Object.entries(geometry.attributes);
-        for(const [name,attribute] of attributes){
-          assert.equal(attribute.count,position.count,`${label}: ${name} must cover every vertex`);
-        }
-        assert.ok(geometry.index,`${label}: triangle indices exist`);
-        let maximumIndex=-1;
-        assert.ok(geometry.index.array.every(index=>Number.isInteger(index)&&index>=0),`${label}: indices are nonnegative integers`);
-        for(const index of geometry.index.array)maximumIndex=Math.max(maximumIndex,index);
-        for(const [name,attribute] of attributes){
-          assert.ok(maximumIndex<attribute.count,`${label}: highest index ${maximumIndex} is inside ${name}`);
-        }
-      }
-    }finally{geometries.forEach(geometry=>geometry.dispose());}
-  }
+test('fabric depth and thickness update the same buffers in place', () => {
+  const fabric = new FabricSurface(normalizeMesh(load('diaper-medium.flm')));
+  fabric.update(1, 0.03);
+  const g = fabric.geometry, pos = g.getAttribute('position'), normal = g.getAttribute('normal'), before = (pos.array as Float32Array).slice();
+  const n = pos.count / 2;
+  // The back shell sits one thickness behind the front.
+  const gap = (i: number) => Math.hypot(pos.getX(i) - pos.getX(i + n), pos.getY(i) - pos.getY(i + n), pos.getZ(i) - pos.getZ(i + n));
+  assert.ok(Math.abs(gap(100) - 0.03) < 1e-4);
+  fabric.update(0.2, 0.06);
+  assert.equal(g.getAttribute('position'), pos, 'no new attribute objects'); assert.equal(g.getAttribute('normal'), normal);
+  assert.ok(Math.abs(gap(100) - 0.06) < 1e-4);
+  let moved = 0; for (let i = 0; i < before.length; i++) moved = Math.max(moved, Math.abs(before[i] - (pos.array as Float32Array)[i]));
+  assert.ok(moved > 0.02, 'shallower depth visibly smooths folds');
+  for (let i = 0; i < normal.count; i += 97) assert.ok(Math.abs(Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i)) - 1) < 1e-4);
+  const index = g.index!.array; let max = 0; for (const v of index) max = Math.max(max, v); assert.ok(max < pos.count);
+  // Open cloth gets a rim joining front and back, so it reads as solid from the edge.
+  assert.ok(index.length > load('diaper-medium.flm').index.length * 2);
 });
 
-test('all reference models fit above the ground and have useful three-dimensional volume',()=>{
-  for(const type of modelTypes){
-    const geometries=createModel(type,defaultFold,true),box=new THREE.Box3();
-    for(const g of geometries){g.computeBoundingBox();box.union(g.boundingBox!);}
-    assert.ok(Math.abs(box.min.y+1.6)<1e-4,`${type} is grounded`);
-    const size=box.getSize(new THREE.Vector3());
-    assert.ok(size.x>.5&&size.y>1.5&&size.z>.25,`${type} has useful volume`);
-    for(const g of geometries)g.dispose();
-  }
+test('smoothing removes fold detail for the depth control', () => {
+  const m = normalizeMesh(load('diaper-medium.flm')), s = smoothPositions(m.positions, m.index);
+  let moved = 0; for (let i = 0; i < s.length; i += 3) moved += Math.hypot(s[i] - m.positions[i], s[i + 1] - m.positions[i + 1], s[i + 2] - m.positions[i + 2]);
+  moved /= s.length / 3;
+  // On a 3.1-unit reference, folds move the surface by about a centimetre on average.
+  assert.ok(moved > 0.008 && moved < 0.3, `mean fold relief ${moved.toFixed(3)}`);
 });
-
-test('hand and shirt are joined surfaces rather than disconnected primitive pieces',()=>{
-  for(const type of ['hand','shirt'] as const){
-    const [g]=createModel(type,defaultFold,true),adjacency=new Map<number,Set<number>>(),index=g.index!.array;
-    for(let i=0;i<index.length;i+=3)for(const [a,b] of [[index[i],index[i+1]],[index[i+1],index[i+2]],[index[i+2],index[i]]]){
-      if(!adjacency.has(a))adjacency.set(a,new Set());if(!adjacency.has(b))adjacency.set(b,new Set());adjacency.get(a)!.add(b);adjacency.get(b)!.add(a);
-    }
-    const visited=new Set<number>(),stack=[adjacency.keys().next().value!];
-    while(stack.length){const v=stack.pop()!;if(visited.has(v))continue;visited.add(v);for(const n of adjacency.get(v)!)if(!visited.has(n))stack.push(n);}
-    assert.equal(visited.size,adjacency.size,`${type} has one connected surface`);
-    const normal=g.getAttribute('normal');for(let i=0;i<normal.count;i+=37)assert.ok(Math.abs(Math.hypot(normal.getX(i),normal.getY(i),normal.getZ(i))-1)<.01);
-    g.dispose();
-  }
-});
-
-test('shirt and scarf controls each change the generated reference',()=>{
-  const changes: Record<keyof FoldSettings,number>={count:11,depth:.6,spacing:1.6,tension:.9,gravity:.1,sharpness:.9,thickness:.12};
-  for(const type of ['shirt','scarf'] as const){
-    const [original]=createModel(type,defaultFold,true),a=original.getAttribute('position').array;
-    for(const [key,value] of Object.entries(changes)){
-      const [changed]=createModel(type,{...defaultFold,[key]:value},true),b=changed.getAttribute('position').array;
-      const difference=a.length!==b.length?1:Array.from(a).reduce((sum,v,i)=>sum+Math.abs(v-b[i]),0);
-      assert.ok(difference>.01,`${type}: ${key} affects shape`);changed.dispose();
-    }
-    original.dispose();
-  }
-});
-
-test('reduced quality lowers triangle count without changing deterministic surface bounds',()=>{
-  const high=createFabric('diaper',defaultFold),low=createFabric('diaper',defaultFold,true);
-  assert.ok(low.index!.count<high.index!.count*0.4);
-  high.computeBoundingBox();low.computeBoundingBox();
-  assert.ok(Math.abs(high.boundingBox!.max.y-low.boundingBox!.max.y)<0.02);
-  high.dispose();low.dispose();
-});
-
-test('cylindrical fabrics remain continuous around their seam with non-default spacing',()=>{
-  for(const type of ['spiral','sleeve','skirt'] as const)for(const spacing of [0.65,1,1.8])for(const v of [0,0.37,1]){
-    const a=surfacePoint(type,0,v,{...defaultFold,spacing}),b=surfacePoint(type,1,v,{...defaultFold,spacing});
-    assert.ok(a.distanceTo(b)<1e-6,`${type} is periodic`);
-  }
+test('variants clamp per fabric and primitives stay grounded', () => {
+  for (const model of fabricModels) assert.equal(clampVariant(model, 99), fabricVariants[model].length - 1);
+  assert.equal(clampVariant('scarf', 2), 0); assert.equal(clampVariant('head', 2), 2, 'figures keep the fabric choice for later');
+  for (const type of ['sphere', 'cube', 'cylinder'] as const) { const g = primitiveGeometry(type); assert.ok(Math.abs(g.boundingBox!.min.y + 1.6) < 1e-6); g.dispose(); }
 });

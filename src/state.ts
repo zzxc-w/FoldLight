@@ -1,4 +1,4 @@
-import { defaultFold, modelTypes, type FoldSettings, type ModelType } from './geometry';
+import { defaultFold, foldRanges, modelTypes, type FoldSettings, type ModelType } from './geometry';
 export type Mode = 'clay' | 'cel' | 'anime' | 'normal';
 export type ThemePreference = 'system' | 'dark' | 'light';
 export type ReferenceModel = ModelType | 'imported';
@@ -33,9 +33,10 @@ export function validLighting(value: unknown): value is Lighting {
 }
 export function writePresets(presets: SavedPreset[]) { localStorage.setItem(presetKey, JSON.stringify(presets)); }
 
-const studyKey = 'foldlight.study.v2';
+// v3: fabric controls changed from parametric folds to simulated variants.
+const studyKey = 'foldlight.study.v3';
 const ranges: Partial<Record<keyof Settings, [number, number]>> = {
-  count:[2,14],depth:[0.04,0.65],spacing:[0.65,1.8],tension:[0,1],gravity:[0,1],sharpness:[0,1],thickness:[0.01,0.15],
+  variant:[...foldRanges.variant],depth:[...foldRanges.depth],thickness:[...foldRanges.thickness],
   azimuth:[-180,180],elevation:[5,85],intensity:[0,8],fill:[0,2],temperature:[2500,10000],softness:[0,6],
   bands:[2,5],threshold:[0,1],background:[0.03,0.5],animeRim:[0,1],animeHighlight:[0,1],modelRotationX:[-180,180],modelRotationY:[-180,180],modelRotationZ:[-180,180],modelPositionX:[-10,10],modelPositionY:[-10,10],modelPositionZ:[-10,10],modelScale:[0.1,5]
 };
@@ -47,7 +48,7 @@ export function validateStudy(value: unknown): Settings {
   for (const key of Object.keys(defaults) as (keyof Settings)[]) {
     const v=obj[key], bounds=ranges[key];
     let valid = false;
-    if (bounds) valid = typeof v==='number' && Number.isFinite(v) && v>=bounds[0] && v<=bounds[1] && (!['count','bands'].includes(key) || Number.isInteger(v));
+    if (bounds) valid = typeof v==='number' && Number.isFinite(v) && v>=bounds[0] && v<=bounds[1] && (!['variant','bands'].includes(key) || Number.isInteger(v));
     else if (typeof defaults[key] === 'boolean') valid = typeof v === 'boolean';
     else if (['color','shadowHue','lightColor'].includes(key)) valid = typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
     else if(key==='theme') valid = typeof v==='string' && ['system','dark','light'].includes(v);

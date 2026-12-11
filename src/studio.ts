@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { createModel } from './geometry';
+import { FabricSurface, decodeFlm, isFabric, modelFile, normalizeMesh, primitiveGeometry, solidGeometry, type MeshData } from './geometry';
 import type { Settings } from './state';
 import type { ImportedModel } from './import-model';
-import { dragLightDirection, lightAngles, lightDirection, screenTranslation, dragModelRotation, dragUniformScale, wrapDegrees, type ModelTool } from './interaction';
+import { pointerLightDirection, lightAngles, lightDirection, screenTranslation, dragModelRotation, dragUniformScale, wrapDegrees, type ModelTool } from './interaction';
 
 export class Studio {
   scene = new THREE.Scene();
@@ -31,7 +31,14 @@ export class Studio {
   private baseCenter = new THREE.Vector3();
   private modelTool:ModelTool='view';
   private modelDrag:{id:number;x:number;y:number;rotation:THREE.Quaternion;camera:THREE.Quaternion;position:THREE.Vector3;scale:number;height:number}|null=null;
-  private lightDrag:{direction:THREE.Vector3;camera:THREE.Quaternion;radius:number;controlsEnabled:boolean}|null=null;
+  private lightDrag:{offsetX:number;offsetY:number;front:boolean;controlsEnabled:boolean}|null=null;
+  private meshes = new Map<string, Promise<MeshData>>();
+  private fabrics = new Map<string, FabricSurface>();
+  private solids = new Map<string, THREE.BufferGeometry>();
+  private fabric: FabricSurface | null = null;
+  private loadingFile: string | null = null;
+  private fog = new THREE.Fog('#000000', 12, 28);
+  onLoading?: (loading: boolean, error?: string) => void;
   private rotationKey = '';
   private shapeKey='';
   private baseFloorY=0;
@@ -206,14 +213,22 @@ export class Studio {
     if(this.controls&&!this.exporting&&!this.lightDrag)this.controls.enabled=true;
     if(this.controls)this.renderer.domElement.style.cursor=this.modelTool==='view'?(this.navigation==='pan'?'grab':'default'):this.modelTool==='scale'?'nwse-resize':'move';
   }
-  beginLightDrag(){
+  /** Start dragging the sun. The handle then stays under the pointer (or at the rim of the light sphere). */
+  beginLightDrag(clientX:number,clientY:number){
     if(this.exporting||this.contextLost||this.lightDrag)return false;
-    this.finishModelDrag();this.lightDrag={direction:lightDirection(this.settings.azimuth,this.settings.elevation),camera:this.camera.getWorldQuaternion(new THREE.Quaternion()),radius:THREE.MathUtils.clamp(Math.min(this.host.clientWidth,this.host.clientHeight)*.35,100,240),controlsEnabled:this.controls.enabled};this.controls.enabled=false;
+    this.finishModelDrag();
+    const rect=this.renderer.domElement.getBoundingClientRect(),p=this.gizmoScreen(false);
+    const toCamera=this.camera.position.clone().sub(this.key.target.position);
+    const front=lightDirection(this.settings.azimuth,this.settings.elevation).dot(toCamera)>=0;
+    this.lightDrag={offsetX:clientX-rect.left-p.x,offsetY:clientY-rect.top-p.y,front,controlsEnabled:this.controls.enabled};this.controls.enabled=false;
     return true;
   }
-  moveLightDrag(dx:number,dy:number){
+  moveLightDrag(clientX:number,clientY:number){
     const drag=this.lightDrag;if(!drag)return;
-    Object.assign(this.settings,lightAngles(dragLightDirection(drag.direction,drag.camera,dx,dy,drag.radius)));this.apply();
+    const rect=this.renderer.domElement.getBoundingClientRect();
+    const x=(clientX-rect.left-drag.offsetX)/rect.width*2-1,y=-(clientY-rect.top-drag.offsetY)/rect.height*2+1;
+    const ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2(x,y),this.camera);
+    Object.assign(this.settings,lightAngles(pointerLightDirection(ray.ray,this.key.target.position,this.lightGizmoRadius,drag.front)));this.apply();
   }
   endLightDrag(){const drag=this.lightDrag;this.lightDrag=null;if(drag&&!this.exporting)this.controls.enabled=drag.controlsEnabled;this.invalidate();}
   zoomBy(factor: number) {
@@ -303,7 +318,7 @@ export class Studio {
     this.model.clear();
     const retained = new Set(this.imported?.geometries || []);
     geometries.forEach(g => { if (!retained.has(g)) g.dispose(); });
-    this.surfaceMeshes = []; this.outlineMeshes = []; this.wireMeshes = [];
+    this.surfaceMeshes = []; this.outlineMeshes = []; this.wireMeshes = []; this.fabric = null;
   }
   setImportedModel(asset: ImportedModel) {
     if (asset === this.imported) { this.showImportedModel(); return; }
@@ -331,12 +346,58 @@ export class Studio {
     const { name, format, triangles, vertices } = this.imported;
     return { name, format, triangles, vertices };
   }
+  /** Rebuild the current reference. Library meshes load once, then switch instantly. */
   regenerate() {
-    this.releaseCurrentModel();
     if (this.settings.model === 'imported' && !this.imported) this.settings.model = 'diaper';
-    const geometries = this.settings.model === 'imported'
-      ? this.imported!.geometries
-      : createModel(this.settings.model, this.settings, this.settings.reduced);
+    const model = this.settings.model;
+    if (model === 'imported') { this.releaseCurrentModel(); this.loadingFile = null; this.showGeometries(this.imported!.geometries); return; }
+    if (model === 'sphere' || model === 'cube' || model === 'cylinder') { this.releaseCurrentModel(); this.loadingFile = null; this.showGeometries([primitiveGeometry(model, this.settings.reduced)]); return; }
+    const file = modelFile(model, this.settings.variant)!;
+    if (this.isCached(file)) { this.releaseCurrentModel(); this.loadingFile = null; this.onLoading?.(false); this.showLibrary(file); return; }
+    // Keep showing the current reference until the new one has arrived.
+    this.loadingFile = file; this.onLoading?.(true);
+    this.loadMesh(file).then(data => {
+      if (this.disposed) return;
+      if (isFabric(model)) { if (!this.fabrics.has(file)) this.fabrics.set(file, new FabricSurface(data)); }
+      else if (!this.solids.has(file)) this.solids.set(file, solidGeometry(data));
+      if (this.loadingFile !== file) return;          // The user moved on while this loaded.
+      const newModel = this.shownModel !== model;
+      this.loadingFile = null; this.releaseCurrentModel(); this.showLibrary(file); this.onLoading?.(false);
+      if (newModel) { this.view('quarter'); this.onModelReady?.(); }
+    }).catch(error => {
+      if (this.loadingFile !== file) return;
+      this.loadingFile = null; this.meshes.delete(file);
+      this.onLoading?.(false, error instanceof Error ? error.message : 'This reference could not be loaded.');
+    });
+  }
+  private shownModel = '';
+  private isCached(file: string) { return this.fabrics.has(file) || this.solids.has(file); }
+  onModelReady?: () => void;
+  isLoading() { return this.loadingFile !== null; }
+  /** Begin downloading library meshes in the background (they are also cached for offline use). */
+  preload(files: string[]) { for (const f of files) this.loadMesh(f).catch(() => this.meshes.delete(f)); }
+  private loadMesh(file: string) {
+    let pending = this.meshes.get(file);
+    if (!pending) {
+      pending = fetch(new URL(file, document.baseURI)).then(r => { if (!r.ok) throw new Error(`Could not load ${file} (${r.status}). Check your connection, then choose the reference again.`); return r.arrayBuffer(); })
+        .then(buffer => normalizeMesh(decodeFlm(buffer)));
+      this.meshes.set(file, pending);
+    }
+    return pending;
+  }
+  private showLibrary(file: string) {
+    const surface = this.fabrics.get(file);
+    if (surface) { this.fabric = surface; surface.update(this.settings.depth, this.settings.thickness); this.showGeometries([surface.geometry]); }
+    else this.showGeometries([this.solids.get(file)!]);
+  }
+  /** Depth and thickness rewrite the fabric's existing buffers in place. */
+  updateFabric() {
+    if (!this.fabric || !isFabric(this.settings.model)) return;
+    this.fabric.update(this.settings.depth, this.settings.thickness);
+    this.shapeKey = ''; this.rotationKey = ''; this.apply();
+  }
+  private showGeometries(geometries: THREE.BufferGeometry[]) {
+    this.shownModel = this.settings.model;
     const bounds = new THREE.Box3();
     for (const geometry of geometries) { geometry.computeBoundingBox(); bounds.union(geometry.boundingBox!); }
     bounds.getCenter(this.baseCenter);
@@ -411,9 +472,10 @@ export class Studio {
     this.wireMeshes.forEach(m => m.visible = s.wireframe);
     this.ground.visible = s.ground; this.grid.visible = s.grid; this.indicator.visible = s.gizmo;
     const brightness = this.lightTheme ? THREE.MathUtils.clamp(0.94 + (s.background - 0.16) * 0.5, 0.72, 1) : s.background;
-    const background = new THREE.Color().setRGB(brightness, Math.min(1, brightness * (this.lightTheme ? 0.995 : 1.04)), Math.min(1, brightness * (this.lightTheme ? 0.98 : 1.07)), THREE.SRGBColorSpace);
+    const background = (this.scene.background instanceof THREE.Color ? this.scene.background : new THREE.Color()).setRGB(brightness, Math.min(1, brightness * (this.lightTheme ? 0.995 : 1.04)), Math.min(1, brightness * (this.lightTheme ? 0.98 : 1.07)), THREE.SRGBColorSpace);
     this.scene.background = background;
-    this.scene.fog = new THREE.Fog(background, 12, 28);
+    // Reuse one Fog: a new object forces every material to re-check its shader program.
+    this.fog.color.copy(background); this.scene.fog = this.fog;
     const origin = direction.clone().multiplyScalar(this.lightGizmoRadius).add(target);
     this.arrow.position.copy(origin); this.arrow.setDirection(direction.clone().negate()); this.arrow.setLength(0.78, 0.14, 0.08);
     this.invalidate();
@@ -432,7 +494,8 @@ export class Studio {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.settings.reduced ? 1 : 2));
     const size = this.settings.reduced ? 1024 : 2048;
     this.key.shadow.mapSize.set(size, size); this.key.shadow.map?.dispose(); this.key.shadow.map = null;
-    this.regenerate(); this.resize();
+    if (['sphere', 'cube', 'cylinder'].includes(this.settings.model)) this.regenerate();
+    this.resize(); this.invalidate();
   }
   setProjection() {
     const pos = this.camera.position.clone(), target = this.controls.target.clone();
@@ -464,9 +527,12 @@ export class Studio {
     const width = Math.max(.25, Math.hypot(size.x, size.z) * 1.15);
     return Math.max(.8, width / (2 * tangent * Math.max(0.1, aspect)), size.y / (2 * tangent * (this.host.clientWidth<700?.5:.56)))+size.z*.25;
   }
-  gizmoScreen() {
+  gizmoScreen(clamp = true) {
     const p = this.key.position.clone().sub(this.key.target.position).normalize().multiplyScalar(this.lightGizmoRadius).add(this.key.target.position).project(this.camera);
-    return { x: Math.max(40, Math.min(this.host.clientWidth - 40, (p.x * 0.5 + 0.5) * this.host.clientWidth)), y: Math.max(90, Math.min(this.host.clientHeight - 100, (-p.y * 0.5 + 0.5) * this.host.clientHeight)) };
+    const x = (p.x * 0.5 + 0.5) * this.host.clientWidth, y = (-p.y * 0.5 + 0.5) * this.host.clientHeight;
+    // While dragging, the handle follows the pointer exactly; otherwise keep it reachable.
+    if (!clamp || this.lightDrag) return { x, y };
+    return { x: Math.max(40, Math.min(this.host.clientWidth - 40, x)), y: Math.max(90, Math.min(this.host.clientHeight - 100, y)) };
   }
   async exportPNG() {
     if (this.contextLost) throw new Error('WebGL is recovering. Wait for the reference to reappear.');
@@ -522,7 +588,7 @@ export class Studio {
     this.renderer.domElement.removeEventListener('dblclick', this.focusPoint);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLoss);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.contextRestore);
-    const geometries = new Set<THREE.BufferGeometry>(this.imported?.geometries || []); this.scene.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.Line) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
+    const geometries = new Set<THREE.BufferGeometry>([...(this.imported?.geometries || []), ...this.solids.values(), ...[...this.fabrics.values()].map(f => f.geometry)]); this.scene.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.Line) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
     this.imported = null;
     [this.material, this.normalMaterial, this.silhouetteMaterial, this.wireMaterial, this.outlineMaterial, this.facingMaterial, this.ground.material, this.grid.material, this.arrow.line.material, this.arrow.cone.material].flat().forEach(m => m.dispose());
     this.key.shadow.dispose(); this.renderer.dispose();

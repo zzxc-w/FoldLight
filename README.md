@@ -1,6 +1,6 @@
 # FoldLight
 
-A standalone, browser-based 3D lighting and fabric reference studio for illustrators. Built with TypeScript, Vite, and Three.js. Built-in models are generated locally, and you can import your own local model files. There are no accounts, backend services, or AI API calls.
+A standalone, browser-based 3D lighting and fabric reference studio for illustrators. Built with TypeScript, Vite, and Three.js. Fabric references are real cloth simulations baked in Blender, figure references are anime-proportioned models built from Blender Studio's CC0 base meshes, and you can import your own local model files. There are no accounts, backend services, or AI API calls.
 
 ## Run locally
 
@@ -49,7 +49,7 @@ Open **[FoldLight on GitHub Pages](https://zzxc-w.github.io/FoldLight/)**. The p
 
 On iPad Safari, open that address, then use **Share → Add to Home Screen** (enable **Open as Web App** if shown). Launch the new Home Screen icon while online, and open **Settings → Scene & performance → Install / offline help**. Wait for **App ready for offline use** before testing offline use. Actual iPad Safari/Pencil testing remains manual.
 
-v1.3.2 uses the standard iPad status bar and safe-area spacing so the header clears system UI. It also includes a centered, opaque Apple Home Screen icon and separate maskable PWA artwork. iPadOS can retain the icon and status-bar mode from installation: load the updated site in Safari and add a new Home Screen shortcut to pick up those changes.
+v2.0 replaces the procedural references with Blender cloth simulations and anime-proportioned figures, makes fabric controls update live, and makes the light handle follow your finger. v1.3.2 introduced the standard iPad status bar and safe-area spacing so the header clears system UI. It also includes a centered, opaque Apple Home Screen icon and separate maskable PWA artwork. iPadOS can retain the icon and status-bar mode from installation: load the updated site in Safari and add a new Home Screen shortcut to pick up those changes.
 
 A plain HTTP LAN address can be used to study the app during development, but does not provide the secure context needed for offline caching. For a LAN interaction preview, run `npm run dev -- --host 0.0.0.0` and open the PC's LAN address with port 5173. The relative-path production build supports the `/FoldLight/` Pages path, including its scoped offline cache. `.openai/hosting.json` is retained for the older Sites deployment and is not used by GitHub Pages.
 
@@ -63,9 +63,9 @@ Updates finish downloading in the background and take effect after all old app t
 - Panning follows the screen plane, so moving up/down does not push the reference along the ground. Camera reset clears leftover motion. Switching projection preserves framing.
 - Use Front, Side, Back, or ¾ views; switch perspective/orthographic projection. Press **F** to reset the camera.
 - Double-click a surface to make that point the orbit center; **Fit** restores a useful view of the whole reference.
-- Drag the gold sun to aim the light relative to your current camera view. The aim handle stays still while you drag, then returns to its actual projected position on release; the 3D arrow and shading update during the drag. Movement follows the screen from front and back views and stops at the camera hemisphere's rim. Change camera view or use azimuth/elevation sliders to aim across that rim. There is no initial grab jump, and dragging the light does not move the camera. Sliders and arrow keys on the focused sun provide precise adjustments.
+- Drag the gold sun to aim the light. The handle stays under your finger, Pencil, or mouse as it slides over an invisible sphere around the model, and the shading and shadows follow every movement. A light in front of the model stays in front; one behind stays behind. Past the sphere's outline the light rests on its rim; change the camera view or use the azimuth/elevation sliders to aim across it. There is no grab jump, and dragging the light does not move the camera. Sliders and arrow keys on the focused sun provide precise adjustments.
 - Adjust intensity, color/temperature, ambient fill, optional secondary light, cast shadows, and shadow-map softness in Lighting.
-- Shape fabric with count, depth, spacing, tension, drape, sharpness, and real shell thickness. More controls are in the collapsible sections.
+- Each fabric has three simulated **variants** (for example 4, 6, or 9 pleats on the pipe folds, or how far apart the diaper's supports are). **Fold depth** exaggerates or relaxes the simulated folds (0–160%) and **Fabric thickness** sets the cloth's real shell thickness. Both update live while the slider moves.
 - Imported models show an **Edit model** strip in the viewport with **View / Move / Rotate / Scale**. Move drags the model in the current screen plane, Rotate turns the model under the same lights, and Scale enlarges it when dragging up/right (shrinks down/left). Select View, or the camera's Orbit/Move buttons, to return to camera gestures. A finger, Pencil, or primary mouse drag uses the selected tool; the mouse wheel still zooms.
 - **Transform** beside Import opens **Model transform** settings for every reference. Enter exact X/Y/Z position and rotation values, use the ±90° orientation shortcuts to fix a sideways import, and change uniform scale from **0.1× to 5×**. Reset orientation, reset all model transforms, and Place on ground are separate actions. Y position offsets height relative to the default grounded pose; Place on ground rests the model on the ground plane. Fit reframes the reference after large position/scale changes, and shadows follow the transformed reference.
 - Keyboard **G / R / S / V** selects model Move / Rotate / Scale / View when not editing an input. Models retain separate transforms while switching references within the current session. Built-in reference settings survive reload; session-only imports do not. Silhouette mode isolates the overall shape, and wireframe reveals surface tessellation.
@@ -100,11 +100,11 @@ The limits are 50 MB for an individual model file, 100 MB for the full selection
 
 ## Included references
 
-Five distinct, deterministic fold surfaces: **Pipe, Zigzag, Spiral, Diaper, Tension**. They are convincing stylized parametric approximations, explicitly labeled in the interface, rather than cloth simulations. Cylindrical surfaces wrap continuously; every fabric has a joined front/back shell.
+Seven fabric studies, each a cloth simulation baked with Blender's cloth solver: **Pipe, Zigzag, Spiral, Diaper, Tension**, a **skirt** over the hips, and a **draped scarf**. Every fabric has a joined front/back shell with an edge rim, so it reads as solid cloth from any side.
 
-Supplementary procedural models include sphere, cube, cylinder, a stylized head, bent sleeve, fluted skirt, and hair. Additional drawing studies include a shoulder bust, hand, shirt torso, and draped scarf. The models are procedural, stylized references rather than anatomical scans; revised head, cloth, and hair shapes emphasize natural transitions and useful planes for light studies.
+Figure studies: an **anime head**, **head & shoulders**, **anime hair** (short hair built from clumped, pointed locks), and a **relaxed hand**. They are built from Blender Studio's CC0 *Human Base Meshes*, reshaped toward anime proportions (small nose and mouth, narrow chin, larger cranium and eyes). The sphere, cube, and cylinder remain simple form studies. Reference meshes are stored as compact `.flm` files in `public/models/`, load on first use, and are cached for offline use. `tools/blender/README.md` explains how to rebuild them.
 
-The app disposes replaced geometries, reuses materials, avoids mesh regeneration during lighting changes, and renders on changes. Camera input is direct, without drifting inertia, and the frame loop pauses while the page is hidden. Pixel ratio is capped at 2; reduced quality caps it at 1, reduces surface tessellation, and uses 1,024-pixel shadows rather than 2,048-pixel shadows. Real iPad frame rates have not been measured.
+The app disposes replaced geometries, reuses materials and fog, avoids mesh regeneration during lighting changes, rewrites fabric buffers in place for depth/thickness changes (about 2 ms per update), and renders on changes. During a light drag only the light readouts are refreshed. Camera input is direct, without drifting inertia, and the frame loop pauses while the page is hidden. Pixel ratio is capped at 2; reduced quality caps it at 1, lightens the sphere/cube/cylinder tessellation, and uses 1,024-pixel shadows rather than 2,048-pixel shadows. Library references are fixed baked meshes of roughly 25,000–70,000 triangles. Real iPad frame rates have not been measured.
 
 ## Tests
 
@@ -125,10 +125,10 @@ On macOS/Linux: `TEST_URL=http://127.0.0.1:4173/ TEST_OFFLINE=1 npm run test:bro
 
 Browser tests use an installed Chrome by default; set `BROWSER_CHANNEL=msedge` to use installed Edge. They launch a fresh, isolated browser context. Screenshots, the exported image, and the JSON report go in `test-results/` (ignored by Git).
 
-Verified on this workspace with **Chrome 157 on Windows** (earlier update checks also passed on Chrome 156):
+v2.0 was verified with headless Chrome on Linux (software WebGL); earlier versions with **Chrome 157 on Windows**:
 
-- **26 logic tests and 34 production browser checks passed.** These cover simulated safe-area layout in tablet landscape/portrait and smaller windows, opaque centered installation icons and mask safety, the full studio, model transforms with mouse/tablet touch, numeric values and orientation shortcuts, transform retention/reset, scale extremes, camera-relative light drags from both hemispheres, export/drag overlap, local imports, cancelled import races, offline importing, transparent PNG alpha, and WebGL recovery. Browser checks also fail on WebGL draw-validation warnings. Exact results from the latest completed browser run are in `test-results/browser-report.json`.
-- Automated geometry tests cover deterministic distinct surfaces, finite normals, complete vertex attributes and in-bounds indices for every built-in model at both quality levels, joined fabric shells, applicable parameter changes, extreme settings, reduced detail, and continuous wrap seams. The full-shell normal-buffer regression catches the iPad fabric visibility bug fixed in v1.3.1.
+- **22 logic tests and 34 production browser checks passed.** New checks cover every baked reference file decoding with valid geometry, live fabric depth/thickness without geometry allocation, variant switching, and the light handle staying under the pointer during a drag. Earlier checks cover simulated safe-area layout in tablet landscape/portrait and smaller windows, opaque centered installation icons and mask safety, the full studio, model transforms with mouse/tablet touch, numeric values and orientation shortcuts, transform retention/reset, scale extremes, camera-relative light drags from both hemispheres, export/drag overlap, local imports, cancelled import races, offline importing, transparent PNG alpha, and WebGL recovery. Browser checks also fail on WebGL draw-validation warnings. Exact results from the latest completed browser run are in `test-results/browser-report.json`.
+- Automated geometry tests cover `.flm` decoding and corrupt-file rejection, grounding and normalization, finite geometry and in-bounds indices for every shipped reference and variant, in-place fabric shells with exact thickness and unit normals, and smoothing for the depth control.
 - Four persistence tests cover invalid stored settings, valid study round-trips, rotation/session-import fallback, and corrupt or unavailable browser storage.
 - Import tests cover supported formats and transform baking, local buffers, omitted textures, remote resource rejection, limits, invalid geometry, instance expansion, and temporary resource cleanup.
 - Browser checks cover local OBJ/STL/GLB/glTF imports, model rotation and grounding, shading/silhouette/wireframe, failed and cancelled import retention, replacement/removal resource stability, session-only fallback, model export, no-light cel rendering, theme persistence, navigation, responsive touch controls, and scoped offline caches. Offline verification includes importing a local model while the browser is offline. Exact results from the latest run are in `test-results/browser-report.json`.
@@ -139,7 +139,7 @@ The browser suite uses Chromium touch emulation; it is **not actual iPad Safari 
 ## Source map
 
 ```text
-src/geometry.ts   Deterministic fabric surfaces, closed shells, supplementary models
+src/geometry.ts   Model catalog, .flm decoding, live fabric depth/thickness shells, primitives
 src/import-model.ts Local geometry loaders, validation, transform baking, and normalization
 src/interaction.ts Camera-relative light/model drag math and uniform scaling
 src/studio.ts     WebGL scene, camera, lighting, shared shaders, disposal, PNG export
@@ -151,6 +151,8 @@ vite.config.ts   Relative-path build and generated offline service worker
 public/          Locally bundled icons, manifest, and third-party notice
 tests/           Geometry tests and real-browser functional checks
 scripts/         Direct Node task runner and dependency-free icon generation
+tools/blender/   Blender (bpy) scripts that simulate the fabrics and build the figures
+public/models/   Baked reference meshes (.flm)
 ```
 
-The runtime dependency is Three.js (MIT); see `public/THIRD_PARTY.txt`. Built-in reference geometry and application graphics are generated by this project; imported geometry comes from files you select. Optional side-by-side comparison and physical cloth simulation are outside this version's scope. Anime shading is a drawing reference style; it does not automatically add character textures, facial features, or illustration linework.
+The runtime dependency is Three.js (MIT); see `public/THIRD_PARTY.txt`. Figure references derive from Blender Studio's CC0 Human Base Meshes; fabric simulations and application graphics are generated by this project; imported geometry comes from files you select. Side-by-side comparison and live (interactive) cloth simulation are outside this version's scope. Anime shading is a drawing reference style; it does not automatically add character textures, facial features, or illustration linework.
