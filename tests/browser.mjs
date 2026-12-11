@@ -14,6 +14,7 @@ const check=(name,fn)=>fn().then(()=>{checks.push(name);console.log(`PASS ${name
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const direction=s=>s.camera.map((v,i)=>v-s.target[i]);
 const near=(a,b,epsilon=1e-5)=>a.every((v,i)=>Math.abs(v-b[i])<epsilon);
+const after_rim=s=>s.settings.elevation<=5.01||s.settings.elevation>=84.99;
 async function openPanel(page,id){await page.locator(`${id}>summary`).evaluate(el=>el.parentElement.open=true);}
 async function revealControl(page,selector){await page.locator(selector).evaluate(el=>{for(let p=el.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;});}
 async function uploadModel(page,files){
@@ -38,6 +39,9 @@ try{
   page.on('console',recordConsole);
   await page.goto(url);await page.waitForFunction(()=>window.foldlightDiagnostics);await page.waitForTimeout(600);
   const state=()=>page.evaluate(()=>window.foldlightDiagnostics());
+  // Library references load asynchronously (then come from cache); wait for the frame to show them.
+  const ready=async()=>{await page.waitForFunction(()=>!window.foldlightDiagnostics().loading,null,{timeout:20000});await page.waitForTimeout(60);};
+  const pick=async model=>{await page.locator('#model-select').selectOption(model);await ready();};
   const shot=()=>page.locator('#viewport>canvas').screenshot();
   await check('light/dark/device theme overrides persist and follow device changes',async()=>{
     const resolvedTheme=expected=>page.waitForFunction(value=>document.documentElement.dataset.theme===value,expected);
@@ -89,7 +93,7 @@ try{
   await check('all fold presets produce distinct visible renderings',async()=>{
     const shots=new Set();
     for(const type of ['pipe','zigzag','spiral','diaper','tension']){
-      await page.locator(`[data-model="${type}"]`).click();await page.waitForTimeout(150);
+      await page.locator(`[data-model=\"${type}\"]`).click();await ready();await page.waitForTimeout(150);
       assert.equal((await state()).settings.model,type);shots.add(hash(await shot()));
       await page.screenshot({path:new URL(`fold-${type}.png`,out).pathname.replace(/^\/([A-Z]:)/,'$1')});
     }
@@ -97,18 +101,22 @@ try{
   });
   await check('fold controls change rendered surface',async()=>{
     const before=hash(await shot());
-    await page.locator('#depth').fill('0.6');await page.waitForTimeout(150);
-    assert.equal((await state()).settings.depth,0.6);assert.notEqual(hash(await shot()),before);
+    await page.locator('#depth').fill('0.4');await page.waitForTimeout(150);
+    assert.equal((await state()).settings.depth,0.4);assert.notEqual(hash(await shot()),before);
+    const variant=hash(await shot());await page.locator('#fold-variants [data-variant="2"]').click();await ready();
+    assert.equal((await state()).settings.variant,2);assert.notEqual(hash(await shot()),variant,'A different simulation is shown');
+    await page.locator('#fold-variants [data-variant="1"]').click();await ready();await page.locator('#depth').fill('1');
   });
-  await check('detailed shirt geometry waits during input and updates on slider release',async()=>{
-    await page.locator('#model-select').selectOption('shirt');await page.waitForTimeout(150);
-    const before=(await state()).memory.triangles;
-    const during=await page.locator('#depth').evaluate(el=>{el.value='0.61';el.dispatchEvent(new Event('input',{bubbles:true}));return window.foldlightDiagnostics().memory.triangles;});
-    assert.equal(during,before,'Input leaves the existing surface responsive while dragging');
-    await page.locator('#depth').dispatchEvent('change');
-    await page.waitForFunction(previous=>window.foldlightDiagnostics().memory.triangles!==previous,before);
-    assert.equal((await state()).settings.depth,0.61);
-    await page.locator('#depth').fill('0.23');await page.locator('#model-select').selectOption('diaper');
+  await check('fabric depth and thickness update live while a slider moves, without new geometry',async()=>{
+    await pick('skirt');const before=await state(),image=hash(await shot());
+    // A single input event (no change/release) must reshape the cloth on the next frame.
+    await page.locator('#thickness').evaluate(el=>{el.value='0.07';el.dispatchEvent(new Event('input',{bubbles:true}));});
+    await page.locator('#depth').evaluate(el=>{el.value='1.5';el.dispatchEvent(new Event('input',{bubbles:true}));});
+    await page.waitForTimeout(120);const during=await state();
+    assert.notEqual(hash(await shot()),image,'Surface changes during input');
+    assert.equal(during.memory.geometries,before.memory.geometries,'No geometry is allocated while dragging');
+    assert.equal(during.memory.modelTriangles,before.memory.modelTriangles);
+    await page.locator('#thickness').fill('0.03');await page.locator('#depth').fill('1');await pick('diaper');
   });
   await check('lighting updates shading without allocating geometry',async()=>{
     const before=hash(await shot()),memory=(await state()).memory.geometries;
@@ -116,7 +124,7 @@ try{
     assert.notEqual(hash(await shot()),before);assert.equal((await state()).memory.geometries,memory);
   });
   await check('cel bands and threshold are adjustable; normals and facing modes render',async()=>{
-    await page.locator('[data-model="diaper"]').click();await page.locator('[data-mode="cel"]').click();
+    await page.locator('[data-model="diaper"]').click();await ready();await page.locator('[data-mode="cel"]').click();
     await page.locator('#bands').fill('2');const two=hash(await shot());
     await page.locator('#bands').fill('5');assert.notEqual(hash(await shot()),two);
     const before=hash(await shot());await page.locator('#threshold').fill('0.8');assert.notEqual(hash(await shot()),before);
@@ -147,13 +155,13 @@ try{
     const perspective=await state();await page.locator('#projection').click();await page.locator('#projection').click();assert.ok(near((await state()).camera,perspective.camera,0.02),'Projection round-trip preserves framing');
   });
   await check('anime mode adds controllable highlights and rim; values mode remains usable',async()=>{
-    await page.locator('#model-select').selectOption('head');await page.locator('[data-mode="cel"]').click();const cel=hash(await shot());
+    await pick('head');await page.locator('[data-mode="cel"]').click();const cel=hash(await shot());
     await page.locator('[data-mode="anime"]').click();await openPanel(page,'#appearance-panel');assert.notEqual(hash(await shot()),cel);
     await page.locator('#animeRim').fill('0');await page.locator('#animeHighlight').fill('0');const matte=hash(await shot());
     await page.locator('#animeRim').fill('1');await page.locator('#animeHighlight').fill('1');assert.notEqual(hash(await shot()),matte);
     await page.screenshot({path:new URL('anime-head.png',out).pathname.replace(/^\/([A-Z]:)/,'$1')});
     await page.locator('[data-key="values"]').check();assert.notEqual(hash(await shot()),matte);await page.locator('[data-key="values"]').uncheck();
-    await page.locator('[data-mode="clay"]').click();await page.locator('#model-select').selectOption('diaper');
+    await page.locator('[data-mode="clay"]').click();await pick('diaper');
   });
   await check('pointer light gizmo updates azimuth/elevation',async()=>{
     const before=(await state()).settings,g=await page.locator('#light-gizmo').boundingBox();
@@ -165,7 +173,10 @@ try{
       await page.locator(`[data-view="${view}"]`).click();await page.waitForTimeout(100);
       const before=await state(),g=await page.locator('#light-gizmo').boundingBox(),x=g.x+g.width/2,y=g.y+g.height/2;
       await page.mouse.move(x,y);await page.mouse.down();assert.match(await page.locator('#light-gizmo').getAttribute('class'),/dragging/);const grab=await state();assert.equal(grab.settings.azimuth,before.settings.azimuth);assert.equal(grab.settings.elevation,before.settings.elevation);
-      await page.mouse.move(x+25,y-15,{steps:8});await page.mouse.up();const after=await state();assert.ok(near(after.camera,before.camera));assert.ok(near(after.target,before.target));assert.ok(after.settings.elevation>=5&&after.settings.elevation<=85);assert.ok(after.settings.azimuth>=-180&&after.settings.azimuth<180);assert.notDeepEqual([after.settings.azimuth,after.settings.elevation],[before.settings.azimuth,before.settings.elevation]);
+      await page.mouse.move(x+25,y-15,{steps:8});
+      const held=await page.locator('#light-gizmo').boundingBox(),offset=Math.hypot(held.x+held.width/2-x-25,held.y+held.height/2-y+15);
+      assert.ok(offset<3||after_rim(await state()),`The sun stays under the pointer during a drag (${offset.toFixed(1)}px)`);
+      await page.mouse.up();const after=await state();assert.ok(near(after.camera,before.camera));assert.ok(near(after.target,before.target));assert.ok(after.settings.elevation>=5&&after.settings.elevation<=85);assert.ok(after.settings.azimuth>=-180&&after.settings.azimuth<180);assert.notDeepEqual([after.settings.azimuth,after.settings.elevation],[before.settings.azimuth,before.settings.elevation]);
     }
     await page.locator('#camera-reset').click();
   });
@@ -176,17 +187,17 @@ try{
     await page.locator('#presets-open').click();await page.getByRole('button',{name:'Delete Browser QA light'}).click();assert.equal(await page.locator('.preset-row').count(),0);await page.locator('[data-close="preset-dialog"]').click();
   });
   await check('model switching and mode switching do not grow GPU resources',async()=>{
-    const models=['sphere','cube','cylinder','head','sleeve','skirt','hair','pipe','zigzag','spiral','diaper','tension','bust','hand','shirt','scarf'];
-    for(const type of models){await page.locator('#model-select').selectOption(type);await page.waitForTimeout(40);}
-    await page.locator('#model-select').selectOption('diaper');await page.waitForTimeout(100);const baseline=(await state()).memory;
-    for(let i=0;i<2;i++)for(const type of models){await page.locator('#model-select').selectOption(type);await page.waitForTimeout(40);}
+    const models=['sphere','cube','cylinder','head','skirt','hair','pipe','zigzag','spiral','diaper','tension','bust','hand','scarf'];
+    for(const type of models){await pick(type);await page.waitForTimeout(40);}
+    await pick('diaper');await page.waitForTimeout(100);const baseline=(await state()).memory;
+    for(let i=0;i<2;i++)for(const type of models){await pick(type);await page.waitForTimeout(40);}
     for(const mode of ['anime','normal','cel','clay']){await page.locator(`[data-mode="${mode}"]`).click();await page.waitForTimeout(60);}
-    await page.locator('#model-select').selectOption('diaper');await page.waitForTimeout(100);const after=(await state()).memory;
+    await pick('diaper');await page.waitForTimeout(100);const after=(await state()).memory;
     assert.ok(after.geometries<=baseline.geometries+1,JSON.stringify({baseline,after}));assert.ok(after.textures<=baseline.textures+1);
   });
   await check('new drawing models render and study controls survive reload',async()=>{
-    const shots=new Set();for(const model of ['bust','hand','shirt','scarf']){await page.locator('#model-select').selectOption(model);await page.waitForTimeout(100);shots.add(hash(await shot()));await page.screenshot({path:new URL(`model-${model}.png`,out).pathname.replace(/^\/([A-Z]:)/,'$1')});}assert.equal(shots.size,4);
-    await page.locator('[data-mode="anime"]').click();await page.reload();await page.waitForFunction(()=>window.foldlightDiagnostics);assert.equal((await state()).settings.model,'scarf');assert.equal((await state()).settings.mode,'anime');await page.locator('[data-mode="clay"]').click();await page.locator('#model-select').selectOption('diaper');
+    const shots=new Set();for(const model of ['bust','hand','hair','scarf']){await pick(model);await page.waitForTimeout(100);shots.add(hash(await shot()));await page.screenshot({path:new URL(`model-${model}.png`,out).pathname.replace(/^\/([A-Z]:)/,'$1')});}assert.equal(shots.size,4);
+    await page.locator('[data-mode="anime"]').click();await page.reload();await page.waitForFunction(()=>window.foldlightDiagnostics);assert.equal((await state()).settings.model,'scarf');assert.equal((await state()).settings.mode,'anime');await page.locator('[data-mode="clay"]').click();await pick('diaper');
   });
   await check('local OBJ, STL, GLB, and glTF with sidecars import as drawing references',async()=>{
     for(const [files,format] of [[objFixture(),'obj'],[stlFixture(),'stl'],[glbFixture(),'glb'],[gltfFixtures(),'gltf']]){
@@ -217,8 +228,8 @@ try{
     await page.locator('#transform-numbers').click();await page.locator('input[type=number][data-key="modelScale"]').fill('1.25');assert.equal((await state()).settings.modelScale,1.25);
     await page.locator('input[type=number][data-key="modelPositionX"]').fill('1.5');assert.equal((await state()).settings.modelPositionX,1.5);
     await page.locator('[data-turn="X:-90"]').click();await page.locator('#ground-model').click();assert.ok(Math.abs((await state()).modelBounds.min[1]+1.78)<1e-4);
-    const saved=(await state()).settings;await page.locator('#model-select').selectOption('sphere');assert.equal((await state()).settings.modelScale,1);assert.equal((await state()).settings.modelPositionX,0);
-    await page.locator('#model-select').selectOption('imported');assert.equal((await state()).settings.modelScale,saved.modelScale);assert.equal((await state()).settings.modelPositionX,saved.modelPositionX);assert.equal((await state()).settings.modelRotationX,saved.modelRotationX);
+    const saved=(await state()).settings;await pick('sphere');assert.equal((await state()).settings.modelScale,1);assert.equal((await state()).settings.modelPositionX,0);
+    await pick('imported');assert.equal((await state()).settings.modelScale,saved.modelScale);assert.equal((await state()).settings.modelPositionX,saved.modelPositionX);assert.equal((await state()).settings.modelRotationX,saved.modelRotationX);
     await page.locator('#transform-open').click();await page.screenshot({path:new URL('model-transform-tools.png',out).pathname.replace(/^\/([A-Z]:)/,'$1')});
     await page.locator('#reset-model-transform').click();const reset=await state();assert.equal(reset.settings.modelScale,1);assert.equal(reset.settings.modelPositionX,0);assert.equal(reset.settings.modelRotationX,0);assert.ok(Math.abs(reset.modelBounds.min[1]+1.6)<1e-4);
     for(const scale of ['0.1','5']){await page.locator('input[type=number][data-key="modelScale"]').fill(scale);await page.locator('#frame-view').click();await page.locator('#projection').click();const a=await state();await page.locator('#projection').click();const b=await state();assert.ok(near(a.target,b.target));assert.equal(b.settings.modelScale,Number(scale));assert.ok((await shot()).length>5000);}
@@ -243,18 +254,18 @@ try{
     }finally{await page.evaluate(()=>{File.prototype.arrayBuffer=window.foldlightOriginalFileRead;delete window.foldlightOriginalFileRead;});}
   });
   await check('model switching retains imports and replacement/removal releases GPU geometry',async()=>{
-    await page.locator('#model-select').selectOption('diaper');assert.ok((await state()).imported,'Built-ins retain the session import');await page.locator('#model-select').selectOption('imported');await page.waitForTimeout(100);
+    await pick('diaper');assert.ok((await state()).imported,'Built-ins retain the session import');await pick('imported');await page.waitForTimeout(100);
     const baseline=(await state()).memory;
     for(let cycle=0;cycle<2;cycle++)for(const fixture of [objFixture(`replacement-${cycle}.obj`),glbFixture(),stlFixture()])await uploadModel(page,fixture);
     const after=(await state()).memory;assert.ok(after.geometries<=baseline.geometries+1,JSON.stringify({baseline,after}));assert.ok(after.textures<=baseline.textures+1);
-    await page.locator('#model-select').selectOption('diaper');await page.locator('#model-select').selectOption('imported');
+    await pick('diaper');await pick('imported');
     await revealControl(page,'#remove-import');await page.locator('#remove-import').click();await page.waitForTimeout(100);assert.equal((await state()).imported,null);assert.notEqual((await state()).settings.model,'imported');assert.equal(await page.locator('#imported-group').evaluate(el=>el.hidden),true);
   });
   await check('imported references export to PNG and fall back usefully after reload',async()=>{
     await uploadModel(page,glbFixture());const pending=page.waitForEvent('download');await page.locator('#export').click();const download=await pending;
     const destination=new URL('export-imported.png',out).pathname.replace(/^\/([A-Z]:)/,'$1');await download.saveAs(destination);const png=await readFile(destination);assert.equal(png.toString('hex',0,8),'89504e470d0a1a0a');assert.equal(Math.max(png.readUInt32BE(16),png.readUInt32BE(20)),3200);
     await page.reload();await page.waitForFunction(()=>window.foldlightDiagnostics);assert.equal((await state()).imported,null);assert.notEqual((await state()).settings.model,'imported');assert.ok((await state()).memory.triangles>0);
-    await page.locator('#model-select').selectOption('diaper');
+    await pick('diaper');
   });
   await check('PNG exports a high-resolution image without UI',async()=>{
     const downloadPromise=page.waitForEvent('download');await page.locator('#export').click();const download=await downloadPromise;
@@ -284,7 +295,8 @@ try{
   await check('outlines, grid, ground, and reduced quality work',async()=>{
     await openPanel(page,'#appearance-panel');await page.locator('[data-key="outline"]').check();
     await openPanel(page,'#scene-panel');await page.locator('[data-key="grid"]').check();await page.locator('[data-key="ground"]').uncheck();
-    const full=(await state()).memory.triangles;await page.locator('[data-key="reduced"]').check();await page.waitForTimeout(150);assert.ok((await state()).memory.triangles<full*.5);
+    await pick('sphere');const full=await state();await page.locator('[data-key="reduced"]').check();await page.waitForTimeout(150);const reduced=await state();
+    assert.ok(reduced.memory.modelTriangles<full.memory.modelTriangles*.5,'Primitives use lighter tessellation');assert.ok(reduced.pixelRatio<=1&&reduced.shadowMap===1024,'Reduced quality caps pixel ratio and shadow resolution');
     await page.screenshot({path:new URL('tools.png',out).pathname.replace(/^\/([A-Z]:)/,'$1')});await page.locator('#reset-all').click();
   });
   await check('transparent PNG has transparent background and opaque model pixels',async()=>{

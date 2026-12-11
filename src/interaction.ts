@@ -11,17 +11,24 @@ export function lightAngles(direction:THREE.Vector3) {
   const elevation=THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(n.y,-1,1)));
   return {azimuth:wrapDegrees(THREE.MathUtils.radToDeg(Math.atan2(n.x,n.z))),elevation:THREE.MathUtils.clamp(elevation,5,85)};
 }
-// Move the direction across the camera plane on its starting hemisphere.
-// A trackball rotation reverses a back light's projected movement; retaining
-// its hemisphere instead makes the handle follow the pointer from either side.
-export function dragLightDirection(start:THREE.Vector3,cameraRotation:THREE.Quaternion,dx:number,dy:number,radius:number) {
-  if(dx===0&&dy===0)return start.clone();
-  const local=start.clone().normalize().applyQuaternion(cameraRotation.clone().invert());
-  const screen=new THREE.Vector2(local.x+dx/Math.max(80,radius),local.y-dy/Math.max(80,radius));
-  // Stop at the visible rim instead of rolling over it and reversing direction.
-  if(screen.lengthSq()>1)screen.normalize();
-  const depth=Math.sqrt(Math.max(0,1-screen.lengthSq()))*(local.z<0?-1:1);
-  return new THREE.Vector3(screen.x,screen.y,depth).applyQuaternion(cameraRotation).normalize();
+/**
+ * Light direction under a pointer ray, on a sphere of `radius` around `center`.
+ * `front` keeps the hemisphere that faces the camera (or the far one for back light).
+ * Outside the sphere's outline the light stays on the rim, nearest to the pointer.
+ */
+export function pointerLightDirection(ray:THREE.Ray,center:THREE.Vector3,radius:number,front=true) {
+  const toCenter=center.clone().sub(ray.origin),along=toCenter.dot(ray.direction);
+  const closest=ray.origin.clone().addScaledVector(ray.direction,along),miss=closest.distanceTo(center);
+  if(miss>=radius){
+    // On the rim: where the ray crosses the plane through the centre facing the camera.
+    const axis=ray.origin.clone().sub(center).normalize(),facing=ray.direction.dot(axis);
+    const out=Math.abs(facing)>1e-6?ray.origin.clone().addScaledVector(ray.direction,-ray.origin.clone().sub(center).dot(axis)/facing).sub(center):closest.sub(center);
+    out.addScaledVector(axis,-out.dot(axis));if(out.lengthSq()<1e-12)out.set(0,1,0);
+    return out.normalize();
+  }
+  const half=Math.sqrt(radius*radius-miss*miss);
+  const hit=ray.origin.clone().addScaledVector(ray.direction,front?along-half:along+half);
+  return hit.sub(center).normalize();
 }
 export function screenTranslation(cameraRotation:THREE.Quaternion,dx:number,dy:number,visibleHeight:number,viewportHeight:number) {
   return new THREE.Vector3(dx,-dy,0).multiplyScalar(visibleHeight/Math.max(1,viewportHeight)).applyQuaternion(cameraRotation);

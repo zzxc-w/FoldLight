@@ -19,3 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+----------------------------------------------------------------------
+
+Figure references (models/head.flm, bust.flm, hair.flm, hand.flm)
+
+Derived from the "Human Base Meshes" asset bundle by Blender Studio,
+released under CC0 1.0 Universal (public domain dedication).
+https://www.blender.org/download/demo/asset-bundles/
+FoldLight reshapes these meshes toward anime proportions and adds
+generated hair; see tools/blender/ in the source repository.
